@@ -1,0 +1,11 @@
+.venv/
+.pytest_cache/
+node_modules/
+pytest_cache/
+tests/__pycache__/__init__.cpython-310.pyc
+tests/__pycache__/test_backend.cpython-310-pytest-9.0.3.pyc
+tests/__pycache__/test_fall_detector.cpython-310-pytest-9.0.3.pyc
+tests/__pycache__/test_client.cpython-310-pytest-9.0.3.pyc
+tests/__pycache__/test_models.cpython-310-pytest-9.0.3.pyc
+tests/__pycache__/test_pipeline.cpython-310-pytest-9.0.3.pyc
+*.pyc

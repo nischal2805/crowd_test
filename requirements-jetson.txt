@@ -1,0 +1,25 @@
+# Jetson dependency notes
+#
+# PyTorch — DO NOT install via pip on Jetson.
+# Install the JetPack-specific wheel from NVIDIA:
+#   https://developer.nvidia.com/embedded/downloads
+#   e.g. for JetPack 5.x (Python 3.8):
+#     pip install torch-*.whl torchvision-*.whl
+#
+# OpenCV — prefer system OpenCV (has GStreamer + CUDA):
+#   sudo apt install python3-opencv
+#   then do NOT install opencv-python via pip.
+#
+# After PyTorch + OpenCV are installed, install the rest:
+#   pip install -r requirements-jetson-pip.txt
+
+ultralytics>=8.0.0
+requests
+fastapi
+uvicorn[standard]
+pyyaml
+numpy
+pytest
+httpx
+pytest-mock
+# opencv-python is intentionally omitted — use system OpenCV

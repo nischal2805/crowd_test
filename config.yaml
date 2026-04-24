@@ -1,0 +1,27 @@
+stream:
+  source: 0                        # 0 = webcam, or "rtsp://192.168.x.x:8554/stream"
+  width: 1280
+  height: 720
+  fps_limit: 15
+  display: true                    # set false for headless / no monitor
+
+detection:
+  model_pose: yolov8n-pose.pt
+  confidence: 0.4
+  device: cpu                      # cpu | cuda | mps
+  tracker: bytetrack.yaml
+
+fall_detection:
+  aspect_ratio_threshold: 1.3
+  vertical_angle_threshold: 60
+  head_below_hip: true
+  confirmation_frames: 8
+
+density:
+  grid_rows: 3
+  grid_cols: 3
+
+api:
+  backend_url: "http://localhost:8000"
+  crowd_post_interval_seconds: 2
+  alert_cooldown_seconds: 10
