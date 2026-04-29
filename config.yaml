@@ -1,9 +1,9 @@
 stream:
-  source: 0                        # 0 = webcam, or "rtsp://192.168.x.x:8554/stream"
+  source: "rtsp://RPI_IP:8554/stream"  # set RPI_IP to your RPi/Jetson IP
   width: 1280
   height: 720
   fps_limit: 15
-  display: true                    # set false for headless / no monitor
+  display: false                   # true to show local debug window with overlays
 
 detection:
   model_pose: yolov8n-pose.pt

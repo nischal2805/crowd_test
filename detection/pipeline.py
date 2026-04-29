@@ -16,6 +16,8 @@ logger = logging.getLogger(__name__)
 
 
 class Pipeline:
+    _SOURCE_FILE = ".stream_source"
+
     def __init__(self, cfg: dict):
         stream_cfg = cfg["stream"]
         det_cfg = cfg["detection"]
@@ -51,6 +53,19 @@ class Pipeline:
 
         self._last_detections: List[dict] = []
         self.cap = self._open_stream()
+        self.api_client.update_stream_source(str(self.source))
+
+    def _check_source_update(self) -> bool:
+        """Return True if stream source changed via backend API, updating self.source."""
+        try:
+            with open(self._SOURCE_FILE) as f:
+                new_source = f.read().strip()
+            if new_source and new_source != str(self.source):
+                self.source = new_source
+                return True
+        except FileNotFoundError:
+            pass
+        return False
 
     def _open_stream(self):
         source = int(self.source) if str(self.source).isdigit() else self.source
@@ -137,8 +152,16 @@ class Pipeline:
         while True:
             ret, frame = self.cap.read()
             if not ret:
-                logger.warning("Frame read failed — stream ended or dropped")
-                break
+                logger.warning("Frame read failed — attempting reconnect...")
+                self.cap.release()
+                try:
+                    self.cap = self._open_stream()
+                    frame_count = 0
+                    t0 = time.time()
+                except RuntimeError:
+                    logger.error("Reconnect failed — stopping pipeline")
+                    break
+                continue
 
             t_start = time.time()
             count = self.process_frame(frame)
@@ -147,6 +170,14 @@ class Pipeline:
             if frame_count % 30 == 0:
                 fps = frame_count / (time.time() - t0)
                 print("[pipeline] FPS: {:.1f} | Crowd: {}".format(fps, count))
+                if self._check_source_update():
+                    logger.info("Stream source changed to: %s", self.source)
+                    self.cap.release()
+                    self.cap = self._open_stream()
+                    self.api_client.update_stream_source(str(self.source))
+                    frame_count = 0
+                    t0 = time.time()
+                    continue
 
             if self.display:
                 annotated = draw_detections(frame, self._last_detections)

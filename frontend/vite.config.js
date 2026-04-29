@@ -1,8 +1,8 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-// VITE_BACKEND_URL = Jetson IP (set by run_frontend.sh/bat, default 10.30.157.240)
-const backendHost = process.env.VITE_BACKEND_URL ?? "10.30.157.240";
+// VITE_BACKEND_URL = backend host (defaults to localhost — laptop runs everything)
+const backendHost = process.env.VITE_BACKEND_URL ?? "localhost";
 const backendUrl = `http://${backendHost}:8000`;
 
 export default defineConfig({

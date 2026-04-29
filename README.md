@@ -2,160 +2,213 @@
 
 Real-time crowd monitoring — YOLOv8n-pose + ByteTrack + fall detection.
 
-## Architecture (what runs where)
+## Architecture
 
 ```
-┌─────────────────────────────────┐     ┌──────────────────────────────┐
-│         JETSON (headless)       │     │       LAPTOP (your PC)       │
-│                                 │     │                              │
-│  detection/pipeline.py          │     │  frontend/  (React + Vite)   │
-│    YOLOv8-pose + ByteTrack      │     │    npm run dev               │
-│    fall detector                │     │    → http://localhost:5173   │
-│         ↓                       │     │                              │
-│  backend/main.py (FastAPI)      │◄────│  /api/* proxied to Jetson    │
-│    http://10.30.157.240:8000    │     │                              │
-└─────────────────────────────────┘     └──────────────────────────────┘
+┌─────────────────────────────────────┐
+│   RPi or Jetson  (streaming only)   │
+│                                     │
+│   stream_rpi.sh / stream_jetson.sh  │
+│   mediamtx  (RTSP server)           │
+│   libcamera-vid / ffmpeg / GStreamer │
+│   → rtsp://DEVICE_IP:8554/stream    │
+└─────────────────────────────────────┘
+                   │  RTSP
+                   ▼
+┌─────────────────────────────────────┐
+│          Laptop  (everything)       │
+│                                     │
+│  detection/pipeline.py              │
+│    reads RTSP stream                │
+│    YOLOv8n-pose + ByteTrack         │
+│    fall detector (3-condition gate) │
+│         ↓  HTTP POST                │
+│  backend/main.py  (FastAPI :8000)   │
+│         ↓  poll every 2 s           │
+│  frontend/  (React :5173)           │
+└─────────────────────────────────────┘
 ```
 
-**Jetson runs:** backend API + detection pipeline (headless, no display needed)
-**Laptop runs:** React dashboard (polls Jetson backend via Vite proxy)
+RPi/Jetson only streams raw video. All detection, backend, and dashboard run on the laptop.
 
 ---
 
-## Jetson setup
+## Quick start
 
-### 1. Create virtual environment
+### Step 1 — Start the stream on RPi or Jetson
 
-```bash
-cd ~/crowd-monitor
+#### Raspberry Pi
 
-# --system-site-packages lets venv inherit system OpenCV + PyTorch (installed by JetPack)
-python3 -m venv venv --system-site-packages
-source venv/bin/activate
-```
-
-### 2. Install PyTorch (NVIDIA JetPack wheel — NOT pip torch)
+Install prerequisites:
 
 ```bash
-# JetPack 5.x (Python 3.8) — get exact URL from https://developer.nvidia.com/embedded/downloads
-pip install torch-1.14.0a0+44dac51c.nv23.01-cp38-cp38-linux_aarch64.whl
-
-# JetPack 6.x (Python 3.10) — same page, different wheel
+sudo apt install ffmpeg libcamera-apps
 ```
 
-Skip this if JetPack already installed PyTorch at the system level (it will be visible via `--system-site-packages`).
+Download mediamtx (single binary, no deps) from https://github.com/bluenviron/mediamtx/releases and place it in the `crowd-monitor/` directory:
 
-### 3. Install OpenCV (system build — has GStreamer + V4L2)
+- RPi 4/5 (64-bit OS): `mediamtx_linux_arm64v8.tar.gz`
+- RPi 3/Zero (32-bit OS): `mediamtx_linux_armv7.tar.gz`
 
 ```bash
-sudo apt install python3-opencv
-# Do NOT pip install opencv-python — it lacks GStreamer/hardware support on Jetson
+chmod +x mediamtx stream_rpi.sh
+
+# Pi Camera Module (default)
+./stream_rpi.sh
+
+# USB webcam instead
+CAMERA_MODE=usb ./stream_rpi.sh
+
+# Custom resolution/fps
+WIDTH=640 HEIGHT=480 FPS=10 ./stream_rpi.sh
 ```
 
-### 4. Install remaining Python deps
+#### Jetson
 
 ```bash
-pip install ultralytics requests fastapi "uvicorn[standard]" pyyaml numpy
+sudo apt install ffmpeg    # USB mode only; CSI uses GStreamer from JetPack
 ```
 
-### 5. Configure for headless + CUDA
-
-Edit `config.jetson.yaml`:
-
-```yaml
-stream:
-  source: 0          # 0 = CSI/USB cam, or "rtsp://drone-ip:port/stream"
-  display: false     # headless — no monitor on Jetson
-
-detection:
-  device: cuda       # use Jetson GPU
-```
-
-### 6. Run on Jetson
+Download `mediamtx_linux_arm64v8.tar.gz` and place `mediamtx` in `crowd-monitor/`:
 
 ```bash
-source venv/bin/activate
-chmod +x run_jetson.sh
-./run_jetson.sh
+chmod +x mediamtx stream_jetson.sh
+
+# USB webcam (default)
+./stream_jetson.sh
+
+# CSI camera (requires GStreamer + nvarguscamerasrc from JetPack)
+CAMERA_MODE=csi ./stream_jetson.sh
 ```
 
-This starts **only** the FastAPI backend and detection pipeline. No Node, no npm, no frontend.
+Both scripts print the stream URL at startup:
+
+```
+URL:  rtsp://192.168.1.100:8554/stream
+
+Set in config.yaml on the laptop:
+  stream:
+    source: "rtsp://192.168.1.100:8554/stream"
+```
+
+Note this URL.
 
 ---
 
-## Laptop setup (frontend only)
+### Step 2 — Set up the laptop
 
-```bat
-REM Windows — default Jetson IP 10.30.157.240
-run_frontend.bat
-
-REM or pass a different IP
-run_frontend.bat 192.168.1.50
-```
-
-```bash
-# Linux / Mac
-JETSON_IP=10.30.157.240 ./run_frontend.sh
-```
-
-Open `http://localhost:5173` — Vite proxies all `/api/*` calls to the Jetson.
-
----
-
-## Running everything manually (three terminals)
-
-```bash
-# ── JETSON: Terminal 1 — backend ──────────────────────────────────────────
-source venv/bin/activate
-uvicorn backend.main:app --host 0.0.0.0 --port 8000
-
-# ── JETSON: Terminal 2 — pipeline ─────────────────────────────────────────
-source venv/bin/activate
-CROWD_CONFIG=config.jetson.yaml python detection/pipeline.py
-
-# ── LAPTOP: Terminal 3 — frontend ─────────────────────────────────────────
-cd crowd-monitor/frontend
-npm install
-VITE_BACKEND_URL=10.30.157.240 npm run dev
-```
-
----
-
-## Running tests (on Jetson or laptop)
+**Prerequisites:** Python 3.10+, Node 18+, pip.
 
 ```bash
 cd crowd-monitor
-source venv/bin/activate          # on Jetson
-pip install pytest httpx pytest-mock
-pytest tests/ -v
+pip install -r requirements.txt
+```
+
+Edit `config.yaml` — set `stream.source` to the URL from Step 1:
+
+```yaml
+stream:
+  source: "rtsp://192.168.1.100:8554/stream"   # ← your RPi/Jetson IP here
+```
+
+#### Linux / Mac
+
+```bash
+chmod +x run_local.sh
+./run_local.sh
+```
+
+#### Windows
+
+```bat
+run_local.bat
+```
+
+This starts all three services:
+
+| Service | Port | What it does |
+|---------|------|--------------|
+| FastAPI backend | 8000 | stores crowd data and alerts |
+| Detection pipeline | — | reads RTSP, runs YOLO + ByteTrack + fall detection, posts to backend |
+| React frontend | 5173 | live dashboard (crowd count, heatmap, alert feed) |
+
+Open `http://localhost:5173`.
+
+---
+
+## Running manually (three terminals)
+
+### Terminal 1 — backend
+
+```bash
+uvicorn backend.main:app --host 0.0.0.0 --port 8000
+```
+
+### Terminal 2 — detection pipeline
+
+```bash
+CROWD_CONFIG=config.yaml python detection/pipeline.py
+```
+
+### Terminal 3 — frontend
+
+```bash
+cd frontend
+npm install
+VITE_BACKEND_URL=localhost npm run dev
 ```
 
 ---
 
-## Configuration
+## Configuration (`config.yaml`)
 
-| File | Use |
-|------|-----|
-| `config.yaml` | Local / CPU / webcam |
-| `config.jetson.yaml` | Jetson / CUDA / drone stream (headless) |
+```yaml
+stream:
+  source: "rtsp://RPI_IP:8554/stream"  # RTSP URL from stream_rpi.sh / stream_jetson.sh
+  width: 1280
+  height: 720
+  fps_limit: 15          # process at most N frames per second
+  display: false         # true = show local debug window with bbox/ID overlays
 
-Override at runtime:
+detection:
+  model_pose: yolov8n-pose.pt   # downloaded automatically on first run
+  confidence: 0.4
+  device: cpu            # cpu | cuda | mps
+  tracker: bytetrack.yaml
+
+fall_detection:
+  aspect_ratio_threshold: 1.3   # bbox width/height ratio to flag horizontal
+  vertical_angle_threshold: 60  # shoulder→hip angle from vertical (degrees)
+  head_below_hip: true          # nose.y must exceed avg hip.y
+  confirmation_frames: 8        # consecutive frames required before alert fires
+
+density:
+  grid_rows: 3
+  grid_cols: 3
+
+api:
+  backend_url: "http://localhost:8000"
+  crowd_post_interval_seconds: 2
+  alert_cooldown_seconds: 10    # per-person cooldown between repeat alerts
+```
+
+Override config file at runtime:
 
 ```bash
-CROWD_CONFIG=config.jetson.yaml python detection/pipeline.py
+CROWD_CONFIG=my_custom.yaml python detection/pipeline.py
 ```
 
 ---
 
 ## Fall detection logic
 
-Three conditions must all be true for N consecutive frames (`confirmation_frames: 8`):
+Three conditions must all hold for `confirmation_frames` (default 8) consecutive frames:
 
-1. **Horizontal bbox** — `width / height > 1.3`
-2. **Head below hips** — `nose.y > avg(left_hip.y, right_hip.y)` (y↓ in image)
-3. **Body angle** — shoulder→hip vector angle from vertical `> 60°`
+1. **Horizontal bbox** — `width / height > aspect_ratio_threshold` (1.3)
+2. **Head below hips** — `nose.y > avg(left_hip.y, right_hip.y)` (y increases downward)
+3. **Body angle** — shoulder→hip vector angle from vertical `> vertical_angle_threshold` (60°)
 
-Keypoints below confidence 0.3 are ignored. Per-person cooldown (10s) prevents duplicate alerts.
+Keypoints below confidence 0.3 are ignored (the condition fails). Per-person cooldown (`alert_cooldown_seconds`, default 10 s) prevents duplicate alerts for the same tracked ID.
 
 ---
 
@@ -164,10 +217,19 @@ Keypoints below confidence 0.3 are ignored. Per-person cooldown (10s) prevents d
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/api/status` | health check |
-| POST | `/api/crowd-data` | crowd snapshot from pipeline |
-| GET | `/api/crowd-data/latest` | last snapshot |
-| POST | `/api/alerts` | fall alert from pipeline |
-| GET | `/api/alerts?last=N` | all alerts |
+| POST | `/api/crowd-data` | ingest crowd snapshot from pipeline |
+| GET | `/api/crowd-data/latest` | latest crowd snapshot |
+| POST | `/api/alerts` | ingest fall alert from pipeline |
+| GET | `/api/alerts?last=N` | alert history (all or last N) |
+
+---
+
+## Running tests
+
+```bash
+pip install pytest httpx pytest-mock
+pytest tests/ -v
+```
 
 ---
 
@@ -176,38 +238,35 @@ Keypoints below confidence 0.3 are ignored. Per-person cooldown (10s) prevents d
 ```
 crowd-monitor/
 ├── detection/
-│   ├── pipeline.py        # stream → YOLO → ByteTrack → fall → API post
+│   ├── pipeline.py        # RTSP → YOLO → ByteTrack → fall → API post
 │   ├── fall_detector.py   # 3-condition gate, confirmation frames, cooldown
-│   └── utils.py           # zone grid + cv2 draw helpers
+│   └── utils.py           # zone grid, cv2 draw helpers
 ├── api/
-│   └── client.py          # background thread: POSTs crowd + alerts to backend
+│   └── client.py          # background thread: POSTs crowd + alerts
 ├── backend/
 │   ├── main.py            # FastAPI, 5 endpoints, in-memory storage
 │   └── models.py          # Pydantic schemas (lat/lon placeholder fields)
 ├── frontend/
 │   ├── src/
-│   │   ├── App.jsx
+│   │   ├── App.jsx        # polling, crowd count, connection status
 │   │   └── components/
 │   │       ├── DensityGrid.jsx   # 3×3 heatmap
 │   │       └── AlertFeed.jsx     # fall alert list
-│   ├── vite.config.js            # proxies /api → Jetson
-│   └── package.json
+│   └── vite.config.js     # proxies /api → localhost:8000
 ├── tests/                 # pytest — one file per module
-├── config.yaml            # local / CPU
-├── config.jetson.yaml     # Jetson / CUDA / headless
-├── requirements.txt       # local pip
-├── requirements-jetson.txt
-├── run_jetson.sh          # Jetson: backend + pipeline only
-├── run_frontend.sh        # Laptop (Linux/Mac): React dev server
-└── run_frontend.bat       # Laptop (Windows): React dev server
+├── config.yaml            # laptop config — edit stream.source here
+├── config.jetson.yaml     # reference only (Jetson no longer runs detection)
+├── stream_rpi.sh          # RPi: start RTSP stream (picam or USB)
+├── stream_jetson.sh       # Jetson: start RTSP stream (USB or CSI)
+├── run_local.sh           # Laptop (Linux/Mac): backend + pipeline + frontend
+└── run_local.bat          # Laptop (Windows): backend + pipeline + frontend
 ```
 
 ---
 
-## Next steps (out of scope)
+## Next steps
 
-- GPS / MAVLink — schemas already have `lat`/`lon` placeholder fields
+- GPS / MAVLink — `lat`/`lon` fields already in Pydantic models
 - WebSocket push instead of polling
 - Alert persistence (SQLite / Postgres)
 - Multi-camera support
-# crowd_test

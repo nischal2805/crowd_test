@@ -21,3 +21,7 @@ class AlertData(BaseModel):
     confidence: float
     lat: Optional[float] = None
     lon: Optional[float] = None
+
+
+class StreamSourceBody(BaseModel):
+    source: str

@@ -64,6 +64,17 @@ class CrowdAPIClient:
         }
         self._post_alert(payload)
 
+    def update_stream_source(self, source: str) -> None:
+        """Notify backend of current stream source (best-effort)."""
+        try:
+            requests.post(
+                "{}/api/stream-source".format(self._url),
+                json={"source": source},
+                timeout=3,
+            )
+        except Exception as exc:
+            logger.debug("stream source update failed: %s", exc)
+
     def _post_crowd(self, payload: dict):
         try:
             requests.post("{}/api/crowd-data".format(self._url), json=payload, timeout=3)
