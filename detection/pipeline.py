@@ -1,12 +1,18 @@
 import logging
 import os
 import time
+import sys
 from typing import List, Tuple
+from pathlib import Path
 
 import cv2
 import numpy as np
 import yaml
 from ultralytics import YOLO
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 from api.client import CrowdAPIClient
 from detection.fall_detector import FallDetector
@@ -38,6 +44,8 @@ class Pipeline:
 
         logger.info("Loading YOLOv8-pose model: %s", det_cfg["model_pose"])
         self.model = YOLO(det_cfg["model_pose"])
+        self._hog = cv2.HOGDescriptor()
+        self._hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
 
         self.fall_detector = FallDetector(
             aspect_ratio_threshold=fall_cfg["aspect_ratio_threshold"],
@@ -69,17 +77,28 @@ class Pipeline:
 
     def _open_stream(self):
         source = int(self.source) if str(self.source).isdigit() else self.source
+        # Force TCP for RTSP to avoid UDP packet-loss corrupting H264 frames
+        if isinstance(source, str) and source.startswith("rtsp://"):
+            os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"
         for attempt in range(5):
-            cap = cv2.VideoCapture(source)
+            cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG)
             if cap.isOpened():
                 cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.frame_w)
                 cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.frame_h)
-                logger.info("Stream opened: %s", source)
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                logger.info("Stream opened (TCP): %s", source)
                 return cap
             wait = 2 ** attempt
             logger.warning("Stream open failed (attempt %d/5), retry in %ds", attempt + 1, wait)
             time.sleep(wait)
         raise RuntimeError("Could not open stream after 5 attempts: {}".format(self.source))
+
+    def _hog_count(self, frame: np.ndarray) -> int:
+        small = cv2.resize(frame, (640, 360))
+        rects, _ = self._hog.detectMultiScale(
+            small, winStride=(8, 8), padding=(4, 4), scale=1.05,
+        )
+        return len(rects)
 
     def process_frame(self, frame: np.ndarray) -> int:
         """
@@ -99,9 +118,10 @@ class Pipeline:
         )
 
         if not results or results[0].boxes.id is None:
-            self.api_client.update_crowd(0, empty_grid, self.frame_w, self.frame_h)
+            hog_count = self._hog_count(frame)
+            self.api_client.update_crowd(hog_count, empty_grid, self.frame_w, self.frame_h, "hog")
             self._last_detections = []
-            return 0
+            return hog_count
 
         boxes = results[0].boxes
         kp_data = results[0].keypoints.data
@@ -139,7 +159,7 @@ class Pipeline:
 
         crowd_count = len(ids)
         grid = build_density_grid(zones, self.grid_rows, self.grid_cols)
-        self.api_client.update_crowd(crowd_count, grid, self.frame_w, self.frame_h)
+        self.api_client.update_crowd(crowd_count, grid, self.frame_w, self.frame_h, "yolo")
         self._last_detections = detections_draw
         return crowd_count
 
@@ -150,6 +170,8 @@ class Pipeline:
         frame_interval = 1.0 / self.fps_limit
 
         while True:
+            # Skip one buffered frame to stay closer to live
+            self.cap.grab()
             ret, frame = self.cap.read()
             if not ret:
                 logger.warning("Frame read failed — attempting reconnect...")

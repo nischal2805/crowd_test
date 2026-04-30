@@ -31,6 +31,7 @@ class CrowdAPIClient:
         density_grid: List[List[int]],
         frame_w: int,
         frame_h: int,
+        detection_source: str = "yolo",
     ):
         """Enqueue latest crowd snapshot. Drops oldest entry when queue is full."""
         payload = {
@@ -39,6 +40,7 @@ class CrowdAPIClient:
             "density_grid": density_grid,
             "frame_width": frame_w,
             "frame_height": frame_h,
+            "detection_source": detection_source,
         }
         try:
             self._queue.put_nowait(payload)

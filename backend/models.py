@@ -9,6 +9,7 @@ class CrowdData(BaseModel):
     density_grid: List[List[int]]
     frame_width: int
     frame_height: int
+    detection_source: str = "yolo"
     lat: Optional[float] = None
     lon: Optional[float] = None
 

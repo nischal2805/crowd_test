@@ -1,13 +1,13 @@
 stream:
-  source: "rtsp://RPI_IP:8554/stream"  # set RPI_IP to your RPi/Jetson IP
+  source: "rtsp://10.199.116.237:8554/stream"  # set RPI_IP to your RPi/Jetson IP
   width: 1280
   height: 720
   fps_limit: 15
-  display: false                   # true to show local debug window with overlays
+  display: true                    # true to show local debug window with overlays
 
 detection:
   model_pose: yolov8n-pose.pt
-  confidence: 0.4
+  confidence: 0.25
   device: cpu                      # cpu | cuda | mps
   tracker: bytetrack.yaml
 

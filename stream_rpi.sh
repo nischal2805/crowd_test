@@ -25,12 +25,20 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-CAMERA_MODE="${CAMERA_MODE:-picam}"
+CAMERA_MODE="${CAMERA_MODE:-usb}"
 DEVICE="${DEVICE:-/dev/video0}"
 WIDTH="${WIDTH:-1280}"
 HEIGHT="${HEIGHT:-720}"
 FPS="${FPS:-15}"
 RTSP_PORT="${RTSP_PORT:-8554}"
+
+if [ ! -f "./mediamtx.yml" ]; then
+cat > ./mediamtx.yml <<'EOF'
+paths:
+    all:
+        source: publisher
+EOF
+fi
 
 if [ ! -f "./mediamtx" ]; then
     echo "ERROR: mediamtx not found in $(pwd)"
@@ -76,7 +84,7 @@ if [ "$CAMERA_MODE" = "picam" ]; then
         "rtsp://localhost:${RTSP_PORT}/stream"
 else
     echo "[stream] USB webcam ($DEVICE) → RTSP via ffmpeg"
-    ffmpeg -f v4l2 -framerate "$FPS" -video_size "${WIDTH}x${HEIGHT}" \
+    ffmpeg -f v4l2 -input_format mjpeg -framerate "$FPS" -video_size "${WIDTH}x${HEIGHT}" \
         -i "$DEVICE" \
         -c:v libx264 -preset ultrafast -tune zerolatency \
         -f rtsp -rtsp_transport tcp \

@@ -11,3 +11,4 @@ tests/__pycache__/test_pipeline.cpython-310-pytest-9.0.3.pyc
 *.pyc
 __pycache__/
 .stream_source
+yolov8n-pose.pt
