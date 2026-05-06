@@ -56,7 +56,6 @@ class CrowdAPIClient:
         now = time.time()
         if now - self._alert_last.get(person_id, 0.0) < self._alert_cooldown:
             return
-        self._alert_last[person_id] = now
         payload = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "person_id": person_id,
@@ -64,7 +63,10 @@ class CrowdAPIClient:
             "bbox": [float(v) for v in bbox],
             "confidence": float(confidence),
         }
-        self._post_alert(payload)
+        # Stamp the cooldown only after a successful POST so a transient network
+        # error doesn't silently lock out the person from alerting for 10 seconds.
+        if self._post_alert(payload):
+            self._alert_last[person_id] = now
 
     def update_stream_source(self, source: str) -> None:
         """Notify backend of current stream source (best-effort)."""
@@ -83,11 +85,13 @@ class CrowdAPIClient:
         except Exception as exc:
             logger.warning("crowd POST failed: %s", exc)
 
-    def _post_alert(self, payload: dict):
+    def _post_alert(self, payload: dict) -> bool:
         try:
             requests.post("{}/api/alerts".format(self._url), json=payload, timeout=3)
+            return True
         except Exception as exc:
             logger.warning("alert POST failed: %s", exc)
+            return False
 
     def _worker(self):
         """Background thread: drains queue and POSTs at the configured interval."""

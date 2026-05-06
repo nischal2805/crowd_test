@@ -84,7 +84,9 @@ def get_analytics():
     congestion = round(min(100, density_score + unevenness))
 
     count_risk = min(40, current * 2)
-    trend_risk = min(30, max(0, slope * 15))
+    # Use abs(slope): a rapidly dispersing crowd is also a crush risk
+    # (stampede / sudden movement), so penalise large magnitude in either direction.
+    trend_risk = min(30, abs(slope) * 15)
     congestion_risk = congestion * 0.3
     crush_risk = round(min(100, count_risk + trend_risk + congestion_risk))
 

@@ -12,8 +12,8 @@ def bbox_to_zone(
     """Map bbox center to (row, col) in the density grid."""
     cx = (x1 + x2) / 2.0
     cy = (y1 + y2) / 2.0
-    col = min(int(cx / frame_w * cols), cols - 1)
-    row = min(int(cy / frame_h * rows), rows - 1)
+    col = max(0, min(int(cx / frame_w * cols), cols - 1))
+    row = max(0, min(int(cy / frame_h * rows), rows - 1))
     return (row, col)
 
 

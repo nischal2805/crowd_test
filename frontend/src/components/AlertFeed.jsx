@@ -16,9 +16,9 @@ export default function AlertFeed({ alerts }) {
         gap: 4,
       }}
     >
-      {alerts.map((a, i) => (
+      {alerts.map((a) => (
         <li
-          key={i}
+          key={`${a.person_id}-${a.timestamp}`}
           style={{
             padding: "10px 14px",
             background: "#1a0808",

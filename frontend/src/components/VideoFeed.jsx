@@ -1,24 +1,48 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 
 /**
  * Displays an MJPEG stream from the RPi in a plain <img> tag.
  *
- * MJPEG-over-HTTP is the same protocol used by IP-camera apps: the browser
- * keeps the connection open and the server pushes JPEG frames continuously.
- * An <img> tag handles this natively with ~100-300 ms latency — no HLS
- * converter, no mediamtx, no special library required.
+ * Status is driven by a periodic fetch of the companion /snapshot endpoint
+ * rather than relying on onLoad/onError from the streaming <img>.  A streaming
+ * MJPEG connection does NOT reliably fire onError if it drops mid-stream
+ * (the browser just shows a frozen frame), so we probe every 5 s instead.
  *
- * streamSource should be the full URL, e.g.:
- *   "http://192.168.1.100:8080/stream"   ← direct to RPi (preferred)
- *   "/api/video_feed"                     ← backend proxy (fallback)
+ * streamSource: full stream URL, e.g. "http://192.168.1.100:8080/stream"
+ * Snapshot URL is derived by replacing the last path segment with /snapshot.
  */
+
+const HEARTBEAT_MS = 5000;
+
+function deriveSnapshotUrl(streamUrl) {
+  // http://IP:PORT/stream  →  http://IP:PORT/snapshot
+  return streamUrl.replace(/\/(stream|video|mjpeg)(\?.*)?$/, "/snapshot");
+}
+
 export default function VideoFeed({ streamSource }) {
   const [status, setStatus] = useState("idle"); // idle | loading | ok | error
-  const imgRef = useRef(null);
 
-  // Reset status whenever the source URL changes
   useEffect(() => {
-    setStatus(streamSource ? "loading" : "idle");
+    if (!streamSource) {
+      setStatus("idle");
+      return;
+    }
+    setStatus("loading");
+
+    const snapshotUrl = deriveSnapshotUrl(streamSource);
+
+    const checkHealth = () => {
+      // Use a plain Image probe — not subject to CORS restrictions, no fetch needed.
+      const probe = new window.Image();
+      probe.onload = () => setStatus("ok");
+      probe.onerror = () => setStatus("error");
+      // Cache-bust so the browser doesn't return a stale 200 from disk cache.
+      probe.src = `${snapshotUrl}?_t=${Date.now()}`;
+    };
+
+    checkHealth(); // immediate first check
+    const id = setInterval(checkHealth, HEARTBEAT_MS);
+    return () => clearInterval(id);
   }, [streamSource]);
 
   return (
@@ -34,13 +58,12 @@ export default function VideoFeed({ streamSource }) {
         overflow: "hidden",
       }}
     >
+      {/* The <img> tag displays the MJPEG stream.  Status is managed separately
+          by the heartbeat above so we always know if the stream is truly alive. */}
       {streamSource && (
         <img
-          ref={imgRef}
           src={streamSource}
           alt="Camera feed"
-          onLoad={() => setStatus("ok")}
-          onError={() => setStatus("error")}
           style={{
             width: "100%",
             maxHeight: 480,
@@ -50,7 +73,6 @@ export default function VideoFeed({ streamSource }) {
         />
       )}
 
-      {/* Overlays for non-ok states */}
       {status === "idle" && (
         <div style={{ color: "#444", fontSize: 13, textAlign: "center", position: "absolute" }}>
           Enter RPi IP above to connect stream
@@ -75,8 +97,8 @@ export default function VideoFeed({ streamSource }) {
             position: "absolute",
             color: "#f44",
             fontSize: 13,
-            background: "rgba(0,0,0,0.6)",
-            padding: "6px 12px",
+            background: "rgba(0,0,0,0.75)",
+            padding: "8px 14px",
             textAlign: "center",
           }}
         >
@@ -87,7 +109,6 @@ export default function VideoFeed({ streamSource }) {
         </div>
       )}
 
-      {/* LIVE badge */}
       {status === "ok" && (
         <div
           style={{

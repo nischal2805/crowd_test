@@ -54,6 +54,12 @@ class FallDetector:
         return False
 
     def _check_conditions(self, bbox: list, keypoints: np.ndarray) -> bool:
+        # YOLO must return (17, 3) — (x, y, conf) per keypoint.
+        # Older model variants return (17, 2) without confidence; shapes can also
+        # differ on edge-case frames.  Skip rather than crash.
+        if keypoints.ndim != 2 or keypoints.shape[0] < 13 or keypoints.shape[1] < 3:
+            return False
+
         x1, y1, x2, y2 = bbox
         w = x2 - x1
         h = y2 - y1

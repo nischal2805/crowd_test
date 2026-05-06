@@ -64,6 +64,10 @@ class _FrameGrabber:
                 with self._lock:
                     self._frame = frame
             else:
+                # Clear the stored frame so callers see a failure rather than
+                # continuing to process the last valid (stale) frame indefinitely.
+                with self._lock:
+                    self._frame = None
                 time.sleep(0.005)
 
     def get(self):
@@ -183,14 +187,21 @@ class Pipeline:
         """Run YOLO tracking + fall detection on one frame. Returns crowd count."""
         empty_grid = build_density_grid([], self.grid_rows, self.grid_cols)
 
-        results = self.model.track(
-            frame,
-            persist=True,
-            tracker=self.tracker,
-            conf=self.confidence,
-            device=self.device,
-            verbose=False,
-        )
+        try:
+            results = self.model.track(
+                frame,
+                persist=True,
+                tracker=self.tracker,
+                conf=self.confidence,
+                device=self.device,
+                verbose=False,
+            )
+        except Exception as exc:
+            logger.warning("YOLO inference failed — falling back to HOG: %s", exc)
+            hog_count = self._hog_count(frame)
+            self.api_client.update_crowd(hog_count, empty_grid, self.frame_w, self.frame_h, "hog")
+            self._last_detections = []
+            return hog_count
 
         if not results or results[0].boxes.id is None:
             hog_count = self._hog_count(frame)
@@ -215,14 +226,14 @@ class Pipeline:
         zones = []
         detections_draw = []
 
-        for i, (pid, bbox, kp) in enumerate(zip(ids, bboxes, kp_data)):
+        for pid, bbox, kp, conf in zip(ids, bboxes, kp_data, confs):
             person_id = f"track_{int(pid)}"
             zone = bbox_to_zone(*bbox, self.frame_w, self.frame_h, self.grid_rows, self.grid_cols)
             zones.append(zone)
 
             fall_fired = self.fall_detector.update(person_id, bbox.tolist(), kp)
             if fall_fired:
-                self.api_client.post_alert(person_id, bbox.tolist(), float(confs[i]))
+                self.api_client.post_alert(person_id, bbox.tolist(), float(conf))
                 logger.warning("FALL detected: %s", person_id)
 
             detections_draw.append({"bbox": bbox.tolist(), "person_id": person_id, "fall": fall_fired})
