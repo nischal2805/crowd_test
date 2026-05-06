@@ -37,6 +37,7 @@ export default function App() {
   const [connecting, setConnecting] = useState(false);
 
   const [fallPopup, setFallPopup] = useState(null);
+  const [fallQueue, setFallQueue] = useState([]);
   const seenAlerts = useRef(new Set());
 
   const smoothCount = useSmoothedCount(crowdData?.crowd_count ?? null);
@@ -92,7 +93,7 @@ export default function App() {
             const key = `${a.person_id}-${a.timestamp}`;
             if (!seenAlerts.current.has(key)) {
               seenAlerts.current.add(key);
-              setFallPopup(a);
+              setFallQueue(prev => [...prev, a]);
               break;
             }
           }
@@ -105,6 +106,14 @@ export default function App() {
     const id = setInterval(poll, 2000);
     return () => clearInterval(id);
   }, []);
+
+  // When the current popup clears (dismissed or timed out), show the next queued alert.
+  useEffect(() => {
+    if (!fallPopup && fallQueue.length > 0) {
+      setFallPopup(fallQueue[0]);
+      setFallQueue(prev => prev.slice(1));
+    }
+  }, [fallPopup, fallQueue]);
 
   useEffect(() => {
     if (!fallPopup) return;

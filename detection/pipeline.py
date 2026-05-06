@@ -105,6 +105,7 @@ class Pipeline:
 
         logger.info("Loading YOLOv8-pose model: %s  device: %s", det_cfg["model_pose"], self.device)
         self.model = YOLO(det_cfg["model_pose"])
+        self.model.to(self.device)
         self._hog = cv2.HOGDescriptor()
         self._hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
 

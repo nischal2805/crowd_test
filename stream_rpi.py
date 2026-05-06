@@ -46,15 +46,12 @@ log = logging.getLogger("mjpeg")
 # ── shared latest-frame store ─────────────────────────────────────────────────
 _frame: bytes = b""
 _frame_lock = threading.Lock()
-_frame_event = threading.Event()
 
 
 def _push_frame(jpeg: bytes) -> None:
     global _frame
     with _frame_lock:
         _frame = jpeg
-    _frame_event.set()
-    _frame_event.clear()
 
 
 def _latest_frame() -> bytes:
@@ -237,7 +234,13 @@ def main():
     rpi_ip = "<RPi_IP>"
     try:
         import socket
-        rpi_ip = socket.gethostbyname(socket.gethostname())
+        # Connect a UDP socket (no data sent) to force the OS to pick the
+        # correct outbound interface — far more reliable than gethostbyname()
+        # which often resolves to 127.0.0.1 on Raspberry Pi OS.
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        rpi_ip = s.getsockname()[0]
+        s.close()
     except Exception:
         pass
 

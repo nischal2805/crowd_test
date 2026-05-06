@@ -12,6 +12,9 @@ RIGHT_HIP = 12
 
 _REQUIRED_KP = [NOSE, LEFT_SHOULDER, RIGHT_SHOULDER, LEFT_HIP, RIGHT_HIP]
 
+# Scan for stale entries every N update() calls to avoid O(n) work every frame.
+_EVICT_EVERY = 500
+
 
 class FallDetector:
     def __init__(
@@ -31,6 +34,7 @@ class FallDetector:
         self.cooldown = alert_cooldown_seconds
         self._counters: Dict[str, int] = {}
         self._last_alert: Dict[str, float] = {}
+        self._update_count = 0
 
     def update(self, person_id: str, bbox: list, keypoints: np.ndarray) -> bool:
         """
@@ -43,15 +47,33 @@ class FallDetector:
         if self._check_conditions(bbox, keypoints):
             self._counters[person_id] = self._counters.get(person_id, 0) + 1
         else:
-            self._counters[person_id] = 0
+            # Pop rather than set-to-zero: no value in keeping a zero-count entry
+            # in memory for persons who are no longer falling.
+            self._counters.pop(person_id, None)
 
         if self._counters.get(person_id, 0) >= self.confirmation_frames:
             now = time.time()
             if now - self._last_alert.get(person_id, 0.0) >= self.cooldown:
                 self._last_alert[person_id] = now
-                self._counters[person_id] = 0
+                self._counters.pop(person_id, None)
                 return True
+
+        self._update_count += 1
+        if self._update_count % _EVICT_EVERY == 0:
+            self._evict_stale()
+
         return False
+
+    def _evict_stale(self) -> None:
+        """Remove last_alert entries whose cooldown has long expired."""
+        now = time.time()
+        # Keep an entry only while it could still suppress a duplicate alert.
+        # Use 3× cooldown as a comfortable margin.
+        cutoff = now - self.cooldown * 3
+        stale = [pid for pid, t in self._last_alert.items() if t < cutoff]
+        for pid in stale:
+            self._last_alert.pop(pid, None)
+            self._counters.pop(pid, None)
 
     def _check_conditions(self, bbox: list, keypoints: np.ndarray) -> bool:
         # YOLO must return (17, 3) — (x, y, conf) per keypoint.
