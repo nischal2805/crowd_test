@@ -3,8 +3,10 @@ from collections import deque
 from typing import Optional
 import math
 
+import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 
 try:
     from backend.models import AlertData, CrowdData, StreamSourceBody
@@ -57,31 +59,30 @@ def get_analytics():
     recent = counts[-10:]
     current = counts[-1]
 
-    # Trend: slope over last 10 samples (simple linear regression)
+    # Linear regression slope over last 10 samples → persons-per-sample trend
     n = len(recent)
     xs = list(range(n))
     x_mean = sum(xs) / n
     y_mean = sum(recent) / n
     num = sum((x - x_mean) * (y - y_mean) for x, y in zip(xs, recent))
     den = sum((x - x_mean) ** 2 for x in xs) or 1
-    slope = num / den  # persons per sample
+    slope = num / den
 
-    # Expected count in next ~10 samples
     expected = max(0, round(current + slope * 10))
 
-    # Congestion: std dev of density grid cells (high std = uneven = bottleneck)
     latest = _crowd_history[-1]
     grid_flat = [c for row in latest.density_grid for c in row]
     g_mean = sum(grid_flat) / len(grid_flat) if grid_flat else 0
-    g_std = math.sqrt(sum((x - g_mean) ** 2 for x in grid_flat) / len(grid_flat)) if grid_flat else 0
+    g_std = (
+        math.sqrt(sum((x - g_mean) ** 2 for x in grid_flat) / len(grid_flat))
+        if grid_flat else 0
+    )
 
-    # Congestion level: 0-100
     max_per_cell = 10
     density_score = min(100, (current / max(1, len(grid_flat))) / max_per_cell * 100)
     unevenness = min(50, g_std * 10)
     congestion = round(min(100, density_score + unevenness))
 
-    # Crush risk index: 0-100 based on count, trend, and congestion
     count_risk = min(40, current * 2)
     trend_risk = min(30, max(0, slope * 15))
     congestion_risk = congestion * 0.3
@@ -133,3 +134,51 @@ def set_stream_source(body: StreamSourceBody):
         f.write(body.source)
     return _stream_config
 
+
+@app.get("/api/video_feed")
+async def video_feed():
+    """
+    Proxy the MJPEG stream from the RPi through the backend.
+
+    Allows the browser frontend to display the stream via a same-origin URL
+    (/api/video_feed) without CORS issues, even when the RPi is on a different
+    network segment than the browser.
+
+    The frontend can also use the RPi URL directly in an <img> tag — MJPEG
+    images are not subject to CORS restrictions — so this proxy is optional.
+    """
+    source = _stream_config.get("source", "")
+    if not source:
+        raise HTTPException(status_code=503, detail="No stream source configured")
+    if not source.startswith("http://"):
+        raise HTTPException(
+            status_code=400,
+            detail="Stream proxy only supports HTTP MJPEG sources (http://). "
+                   "Set stream source to http://<RPi_IP>:8080/stream",
+        )
+
+    async def _proxy():
+        async with httpx.AsyncClient(timeout=None) as client:
+            async with client.stream("GET", source) as resp:
+                # Forward the multipart boundary from the upstream response
+                async for chunk in resp.aiter_bytes(chunk_size=8192):
+                    yield chunk
+
+    # Forward the upstream Content-Type (includes the boundary parameter)
+    async with httpx.AsyncClient(timeout=5) as probe:
+        try:
+            head = await probe.head(source)
+            content_type = head.headers.get(
+                "content-type", "multipart/x-mixed-replace; boundary=jpgboundary"
+            )
+        except Exception:
+            content_type = "multipart/x-mixed-replace; boundary=jpgboundary"
+
+    return StreamingResponse(
+        _proxy(),
+        media_type=content_type,
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "X-Accel-Buffering": "no",
+        },
+    )

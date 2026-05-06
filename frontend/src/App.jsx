@@ -32,7 +32,7 @@ export default function App() {
   const [lastUpdate, setLastUpdate] = useState(null);
 
   const [deviceIp, setDeviceIp] = useState("");
-  const [devicePort, setDevicePort] = useState("8554");
+  const [devicePort, setDevicePort] = useState("8080");
   const [streamSource, setStreamSource] = useState("");
   const [connecting, setConnecting] = useState(false);
 
@@ -47,7 +47,7 @@ export default function App() {
       .then(d => {
         const src = d.source || "";
         setStreamSource(src);
-        const m = src.match(/rtsp:\/\/([^:]+):(\d+)/);
+        const m = src.match(/http:\/\/([^:]+):(\d+)/);
         if (m) { setDeviceIp(m[1]); setDevicePort(m[2]); }
       })
       .catch(() => {});
@@ -55,7 +55,7 @@ export default function App() {
 
   const handleConnect = async () => {
     if (!deviceIp) return;
-    const source = `rtsp://${deviceIp}:${devicePort}/stream`;
+    const source = `http://${deviceIp}:${devicePort}/stream`;
     setConnecting(true);
     try {
       await fetch("/api/stream-source", {
@@ -178,7 +178,7 @@ export default function App() {
       <div style={{ marginBottom: 24, padding: "12px 16px", background: "#161616", border: "1px solid #2a2a2a" }}>
         <div style={{ fontSize: 11, color: "#555", letterSpacing: 2, marginBottom: 8 }}>STREAM SOURCE</div>
         <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-          <span style={{ fontSize: 12, color: "#555" }}>rtsp://</span>
+          <span style={{ fontSize: 12, color: "#555" }}>http://</span>
           <input
             value={deviceIp}
             onChange={e => setDeviceIp(e.target.value)}
@@ -208,7 +208,7 @@ export default function App() {
       <div style={{ display: "grid", gridTemplateColumns: "1fr 320px", gap: 24, marginBottom: 32, alignItems: "start" }}>
         <div>
           <div style={{ fontSize: 11, color: "#666", letterSpacing: 2, marginBottom: 8 }}>CAMERA FEED</div>
-          <VideoFeed rtspSource={streamSource} />
+          <VideoFeed streamSource={streamSource} />
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: 28 }}>

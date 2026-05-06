@@ -1,0 +1,13 @@
+# Raspberry Pi dependencies for stream_rpi.py
+#
+# Preferred (system packages — pre-built for ARM, no compilation):
+#   sudo apt install python3-picamera2 python3-opencv
+#
+# Alternative (pip — may require build tools):
+#   pip install picamera2 opencv-python
+#
+# picamera2 requires libcamera, which is pre-installed on Raspberry Pi OS.
+# If using a USB webcam instead of the camera module, only opencv is needed.
+
+opencv-python
+# picamera2 — install via apt (see above); pip version may not include libcamera bindings

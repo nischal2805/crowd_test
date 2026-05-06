@@ -2,7 +2,8 @@ import logging
 import os
 import time
 import sys
-from typing import List, Tuple
+import threading
+from typing import List
 from pathlib import Path
 
 import cv2
@@ -21,6 +22,62 @@ from detection.utils import bbox_to_zone, build_density_grid, draw_detections
 logger = logging.getLogger(__name__)
 
 
+def _resolve_device(device: str) -> str:
+    """Resolve 'auto' to the best available device: cuda > mps > cpu."""
+    if device != "auto":
+        return device
+    try:
+        import torch
+        if torch.cuda.is_available():
+            logger.info("CUDA available — using GPU for inference")
+            return "cuda"
+        if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+            logger.info("MPS available — using Apple GPU for inference")
+            return "mps"
+    except ImportError:
+        pass
+    logger.info("No GPU found — falling back to CPU")
+    return "cpu"
+
+
+class _FrameGrabber:
+    """
+    Reads frames in a background thread so the main loop always gets the
+    freshest frame regardless of how long inference takes.
+
+    Without this, a slow inference pass lets frames pile up in the TCP/OS
+    buffer and introduces the 10-second lag seen with RTSP.
+    """
+
+    def __init__(self, cap: cv2.VideoCapture):
+        self._cap = cap
+        self._frame: np.ndarray | None = None
+        self._lock = threading.Lock()
+        self._running = True
+        self._thread = threading.Thread(target=self._run, daemon=True, name="grabber")
+        self._thread.start()
+
+    def _run(self):
+        while self._running:
+            ret, frame = self._cap.read()
+            if ret:
+                with self._lock:
+                    self._frame = frame
+            else:
+                time.sleep(0.005)
+
+    def get(self):
+        """Return (success, latest_frame). Non-blocking."""
+        with self._lock:
+            if self._frame is None:
+                return False, None
+            return True, self._frame.copy()
+
+    def stop(self):
+        self._running = False
+        self._thread.join(timeout=2)
+
+
 class Pipeline:
     _SOURCE_FILE = ".stream_source"
 
@@ -34,15 +91,15 @@ class Pipeline:
         self.source = stream_cfg["source"]
         self.frame_w = stream_cfg["width"]
         self.frame_h = stream_cfg["height"]
-        self.fps_limit = stream_cfg.get("fps_limit", 15)
-        self.display = stream_cfg.get("display", True)
+        self.fps_limit = stream_cfg.get("fps_limit", 20)
+        self.display = stream_cfg.get("display", False)
         self.confidence = det_cfg["confidence"]
         self.tracker = det_cfg["tracker"]
-        self.device = det_cfg["device"]
+        self.device = _resolve_device(det_cfg.get("device", "auto"))
         self.grid_rows = density_cfg["grid_rows"]
         self.grid_cols = density_cfg["grid_cols"]
 
-        logger.info("Loading YOLOv8-pose model: %s", det_cfg["model_pose"])
+        logger.info("Loading YOLOv8-pose model: %s  device: %s", det_cfg["model_pose"], self.device)
         self.model = YOLO(det_cfg["model_pose"])
         self._hog = cv2.HOGDescriptor()
         self._hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
@@ -60,11 +117,13 @@ class Pipeline:
         )
 
         self._last_detections: List[dict] = []
-        self.cap = self._open_stream()
+        self._grabber: _FrameGrabber | None = None
+        cap = self._open_stream()
+        self._grabber = _FrameGrabber(cap)
+        self._cap = cap
         self.api_client.update_stream_source(str(self.source))
 
     def _check_source_update(self) -> bool:
-        """Return True if stream source changed via backend API, updating self.source."""
         try:
             with open(self._SOURCE_FILE) as f:
                 new_source = f.read().strip()
@@ -75,23 +134,43 @@ class Pipeline:
             pass
         return False
 
-    def _open_stream(self):
+    def _open_stream(self) -> cv2.VideoCapture:
         source = int(self.source) if str(self.source).isdigit() else self.source
-        # Force TCP for RTSP to avoid UDP packet-loss corrupting H264 frames
-        if isinstance(source, str) and source.startswith("rtsp://"):
+
+        is_rtsp = isinstance(source, str) and source.startswith("rtsp://")
+        is_http = isinstance(source, str) and source.startswith("http://")
+
+        if is_rtsp:
+            # Force TCP transport to prevent UDP packet-loss corrupting H264 frames
             os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"
+        elif is_http:
+            # Disable FFmpeg's internal buffering for MJPEG-over-HTTP to keep latency minimal
+            os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
+                "fflags;nobuffer|flags;low_delay|analyzeduration;0|probesize;32"
+            )
+        else:
+            os.environ.pop("OPENCV_FFMPEG_CAPTURE_OPTIONS", None)
+
         for attempt in range(5):
             cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG)
             if cap.isOpened():
                 cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.frame_w)
                 cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.frame_h)
                 cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-                logger.info("Stream opened (TCP): %s", source)
+                logger.info("Stream opened: %s", source)
                 return cap
             wait = 2 ** attempt
-            logger.warning("Stream open failed (attempt %d/5), retry in %ds", attempt + 1, wait)
+            logger.warning("Stream open failed (attempt %d/5) — retry in %ds", attempt + 1, wait)
             time.sleep(wait)
-        raise RuntimeError("Could not open stream after 5 attempts: {}".format(self.source))
+        raise RuntimeError(f"Could not open stream after 5 attempts: {self.source}")
+
+    def _reconnect(self):
+        if self._grabber:
+            self._grabber.stop()
+        self._cap.release()
+        cap = self._open_stream()
+        self._cap = cap
+        self._grabber = _FrameGrabber(cap)
 
     def _hog_count(self, frame: np.ndarray) -> int:
         small = cv2.resize(frame, (640, 360))
@@ -101,11 +180,7 @@ class Pipeline:
         return len(rects)
 
     def process_frame(self, frame: np.ndarray) -> int:
-        """
-        Run detection + tracking + fall check on one frame.
-        Stores annotated detections in self._last_detections.
-        Returns crowd count.
-        """
+        """Run YOLO tracking + fall detection on one frame. Returns crowd count."""
         empty_grid = build_density_grid([], self.grid_rows, self.grid_cols)
 
         results = self.model.track(
@@ -129,7 +204,6 @@ class Pipeline:
         bboxes = boxes.xyxy
         confs = boxes.conf
 
-        # Handle both torch.Tensor and np.ndarray
         def _to_numpy(x):
             return x.numpy() if hasattr(x, "numpy") else np.array(x)
 
@@ -142,7 +216,7 @@ class Pipeline:
         detections_draw = []
 
         for i, (pid, bbox, kp) in enumerate(zip(ids, bboxes, kp_data)):
-            person_id = "track_{}".format(int(pid))
+            person_id = f"track_{int(pid)}"
             zone = bbox_to_zone(*bbox, self.frame_w, self.frame_h, self.grid_rows, self.grid_cols)
             zones.append(zone)
 
@@ -151,11 +225,7 @@ class Pipeline:
                 self.api_client.post_alert(person_id, bbox.tolist(), float(confs[i]))
                 logger.warning("FALL detected: %s", person_id)
 
-            detections_draw.append({
-                "bbox": bbox.tolist(),
-                "person_id": person_id,
-                "fall": fall_fired,
-            })
+            detections_draw.append({"bbox": bbox.tolist(), "person_id": person_id, "fall": fall_fired})
 
         crowd_count = len(ids)
         grid = build_density_grid(zones, self.grid_rows, self.grid_cols)
@@ -168,34 +238,37 @@ class Pipeline:
         frame_count = 0
         t0 = time.time()
         frame_interval = 1.0 / self.fps_limit
+        consecutive_failures = 0
 
         while True:
-            # Skip one buffered frame to stay closer to live
-            self.cap.grab()
-            ret, frame = self.cap.read()
+            ret, frame = self._grabber.get()
+
             if not ret:
-                logger.warning("Frame read failed — attempting reconnect...")
-                self.cap.release()
-                try:
-                    self.cap = self._open_stream()
-                    frame_count = 0
-                    t0 = time.time()
-                except RuntimeError:
-                    logger.error("Reconnect failed — stopping pipeline")
-                    break
+                consecutive_failures += 1
+                if consecutive_failures > 50:
+                    logger.warning("Too many frame failures — reconnecting stream")
+                    try:
+                        self._reconnect()
+                        frame_count = 0
+                        t0 = time.time()
+                        consecutive_failures = 0
+                    except RuntimeError:
+                        logger.error("Reconnect failed — stopping pipeline")
+                        break
+                time.sleep(0.02)
                 continue
 
+            consecutive_failures = 0
             t_start = time.time()
             count = self.process_frame(frame)
             frame_count += 1
 
             if frame_count % 30 == 0:
                 fps = frame_count / (time.time() - t0)
-                print("[pipeline] FPS: {:.1f} | Crowd: {}".format(fps, count))
+                print(f"[pipeline] FPS: {fps:.1f} | Crowd: {count} | Device: {self.device}")
                 if self._check_source_update():
                     logger.info("Stream source changed to: %s", self.source)
-                    self.cap.release()
-                    self.cap = self._open_stream()
+                    self._reconnect()
                     self.api_client.update_stream_source(str(self.source))
                     frame_count = 0
                     t0 = time.time()
@@ -212,7 +285,9 @@ class Pipeline:
             if spare > 0:
                 time.sleep(spare)
 
-        self.cap.release()
+        if self._grabber:
+            self._grabber.stop()
+        self._cap.release()
         if self.display:
             cv2.destroyAllWindows()
 
