@@ -156,7 +156,8 @@ class Pipeline:
         else:
             os.environ.pop("OPENCV_FFMPEG_CAPTURE_OPTIONS", None)
 
-        for attempt in range(5):
+        attempt = 0
+        while True:
             cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG)
             if cap.isOpened():
                 cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.frame_w)
@@ -164,10 +165,12 @@ class Pipeline:
                 cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
                 logger.info("Stream opened: %s", source)
                 return cap
-            wait = 2 ** attempt
-            logger.warning("Stream open failed (attempt %d/5) — retry in %ds", attempt + 1, wait)
+            cap.release()
+            # Exponential backoff capped at 30 s; keeps retrying until stream comes up.
+            wait = min(30, 2 ** attempt)
+            logger.warning("Stream open failed (attempt %d) — retry in %ds: %s", attempt + 1, wait, source)
             time.sleep(wait)
-        raise RuntimeError(f"Could not open stream after 5 attempts: {self.source}")
+            attempt += 1
 
     def _reconnect(self):
         if self._grabber:
@@ -259,14 +262,10 @@ class Pipeline:
                 consecutive_failures += 1
                 if consecutive_failures > 50:
                     logger.warning("Too many frame failures — reconnecting stream")
-                    try:
-                        self._reconnect()
-                        frame_count = 0
-                        t0 = time.time()
-                        consecutive_failures = 0
-                    except RuntimeError:
-                        logger.error("Reconnect failed — stopping pipeline")
-                        break
+                    self._reconnect()  # retries indefinitely via _open_stream
+                    frame_count = 0
+                    t0 = time.time()
+                    consecutive_failures = 0
                 time.sleep(0.02)
                 continue
 
